@@ -1,0 +1,61 @@
+name: Разовая база игровых постов
+on:
+  workflow_dispatch:
+    inputs:
+      cutoff_date:
+        description: 'Дата перехода YYYY-MM-DD (00:00 МСК, не в будущем)'
+        required: true
+        type: string
+      max_requests:
+        description: 'Лимит запросов за запуск'
+        default: '400'
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: postcount
+  cancel-in-progress: false
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Взять исходное состояние и прогресс миграции
+        run: |
+          mkdir -p data
+          git fetch origin data
+          git show FETCH_HEAD:state.json > data/state.json
+          if git fetch origin baseline-data; then
+            git show FETCH_HEAD:baseline-progress.json > data/baseline-progress.json || rm -f data/baseline-progress.json
+          fi
+      - name: Подсчёт на полночь
+        env:
+          FORUM_URL: ${{ vars.FORUM_URL }}
+          FORUM_LOGIN: ${{ secrets.FORUM_LOGIN }}
+          FORUM_PASSWORD: ${{ secrets.FORUM_PASSWORD }}
+          CUTOFF_DATE: ${{ inputs.cutoff_date }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+          NOTE_RE: ${{ vars.NOTE_RE }}
+          DATA_DIR: data
+        run: node updater/baseline.mjs
+      - name: Сохранить прогресс отдельно от рабочего state.json
+        if: always() && hashFiles('data/baseline-progress.json') != ''
+        run: |
+          mkdir -p /tmp/baseline-publish
+          cp data/baseline-progress.json /tmp/baseline-publish/
+          cd /tmp/baseline-publish
+          git init -q -b baseline-data
+          git config user.name postcount-bot
+          git config user.email postcount-bot@users.noreply.github.com
+          git add baseline-progress.json
+          git commit -qm "baseline progress"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" baseline-data
+      - uses: actions/upload-artifact@v4
+        if: success() && hashFiles('data/baseline.json') != ''
+        with:
+          name: baseline
+          path: data/baseline.json
