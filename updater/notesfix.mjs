@@ -4,7 +4,8 @@
 // Читает data/baseline-progress.json (темы, из которых собрана база) и последний пост каждой темы
 // (пачками по 100 постов, около 190 запросов). Пометки, которых база ещё не исключала,
 // собираются в поправку {id игрока: сколько вычесть}. Ничего на форуме не меняет.
-// Результат: в журнале запуска и в артефакте notes-correction (notes-correction.json, notes-report.txt).
+// Результат: в журнале запуска и в артефакте notes-correction (notes-report.txt, notes-correction.json,
+// baseline-fixed.json — новая база в формате baseline.json).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +26,9 @@ const OLD_RE = new RegExp(env.NOTE_RE || 'нет\\s+игры\\s+больше\\s+
 const NEW_RE = new RegExp(env.NEW_NOTE_RE || 'игрок(и)?\\s+удален(ы)?[\\s,.:;!—–-]*в\\s+архив', 'i');
 const SHORT_TEXT = +env.SHORT_TEXT || 100;
 const SHORT_HTML = +env.SHORT_HTML || 500;
+// Пост под [hide]: читателю видна только заглушка «Скрытый текст: Вам нужно набрать еще…»,
+// а внутри обычный игровой пост — такие пометкой не считаем.
+const HIDDEN_RE = /скрытый\s+текст|нужно\s+набрать\s+еще/i;
 
 if (!FORUM_URL || !LOGIN || !PASSWORD) {
   console.error('Нужны FORUM_URL, FORUM_LOGIN, FORUM_PASSWORD');
@@ -149,6 +153,7 @@ console.log(`Тем в базе: ${Object.keys(progress.topics).length}, про�
 const correction = {};
 const notes = [], skipped = [], review = [];
 let missing = 0, afterCutoff = 0, oldNotes = 0;
+const hidden = [];
 const link = (p) => `${FORUM_URL}/viewtopic.php?pid=${p.id}#p${p.id}`;
 const day = (p) => new Date((+p.posted + 10800) * 1000).toISOString().slice(0, 10);
 
@@ -169,6 +174,7 @@ try {
       const html = String(p.message || '');
       const row = { topic: t.id, forum: t.f, post: +p.id, user: uid, name: p.username, date: day(p),
         len: text.length, html: html.length, text: text.slice(0, 120), link: link(p) };
+      if (HIDDEN_RE.test(text)) { hidden.push(row); continue; }   // скрытый текст — внутри игровой пост
       const short = text.length < SHORT_TEXT && html.length < SHORT_HTML;
       if (short || NEW_RE.test(text)) {
         row.why = short ? 'короткий' : 'фраза';
@@ -199,8 +205,25 @@ if (skipped.length) {
   lines.push('', '--- Подходят под правило, но не вычитаются ---');
   for (const r of skipped) lines.push(`${r.date}  ${r.name} (${r.user})  ${r.why}  «${r.text}»  ${r.link}`);
 }
+lines.push('', `--- Скрытый текст ([hide]), считаются игровыми, НЕ вычитаются (${hidden.length}) ---`);
+for (const r of hidden) lines.push(`${r.date}  ${r.name} (${r.user})  «${r.text}»  ${r.link}`);
 lines.push('', `--- Посмотреть: чуть длиннее порога, НЕ вычитаются (текст < ${SHORT_TEXT * 2} или много разметки) (${review.length}) ---`);
 for (const r of review) lines.push(`${r.date}  ${r.name} (${r.user})  [${r.len}/${r.html}]  «${r.text}»  ${r.link}`);
+// Новая база: суммы по тем же темам, что и baseline.json, минус найденные пометки.
+const baseTotals = {};
+for (const t of Object.values(progress.topics)) for (const [u, n] of Object.entries(t.c || {})) baseTotals[u] = (baseTotals[u] || 0) + n;
+const fixed = {};
+for (const u of Object.keys(baseTotals).sort((a, b) => a - b)) {
+  const n = baseTotals[u] - (sorted[u] || 0);
+  if (n < 0) throw new Error('Поправка больше базы у игрока ' + u);
+  if (n > 0) fixed[u] = n;
+}
+const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+const newBase = { version: 1, baseline_date: CUTOFF_DATE, cutoff, pending: 0, totals: fixed };
+fs.writeFileSync(path.join(DATA_DIR, 'baseline-fixed.json'), JSON.stringify(newBase));
+lines.push('', `--- НОВАЯ БАЗА: было постов ${sum(baseTotals)}, стало ${sum(fixed)} (−${total}); игроков ${Object.keys(fixed).length} ---`);
+lines.push('Только totals (для ячейки B строки BASELINE):');
+lines.push(JSON.stringify(fixed));
 const report = lines.join('\n');
 console.log(report);
 fs.writeFileSync(path.join(DATA_DIR, 'notes-report.txt'), report + '\n');
