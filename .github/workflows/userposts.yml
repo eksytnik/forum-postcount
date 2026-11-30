@@ -1,0 +1,57 @@
+name: Посты игрока — что засчитано
+
+on:
+  workflow_dispatch:
+    inputs:
+      uids:
+        description: 'id игроков через запятую'
+        required: true
+      cutoff_date:
+        description: 'Дата базы YYYY-MM-DD (как в GP_START)'
+        required: true
+        default: '2026-11-30'
+      max_requests:
+        description: 'Лимит запросов'
+        default: '400'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postcount
+  cancel-in-progress: false
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Взять темы, из которых собрана база
+        run: |
+          mkdir -p data
+          git fetch -q origin baseline-data
+          git show FETCH_HEAD:baseline-progress.json > data/baseline-progress.json
+
+      - name: Посты игрока
+        env:
+          FORUM_URL: ${{ vars.FORUM_URL }}
+          FORUM_LOGIN: ${{ secrets.FORUM_LOGIN }}
+          FORUM_PASSWORD: ${{ secrets.FORUM_PASSWORD }}
+          UIDS: ${{ inputs.uids }}
+          CUTOFF_DATE: ${{ inputs.cutoff_date }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+          NOTE_RE: ${{ vars.NOTE_RE }}
+          DATA_DIR: data
+        run: node updater/userposts.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('data/user-*.csv') != ''
+        with:
+          name: user-posts
+          path: data/user-*.csv
