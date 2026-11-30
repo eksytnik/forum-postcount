@@ -53,3 +53,4 @@ jobs:
           path: |
             data/notes-report.txt
             data/notes-correction.json
+            data/baseline-fixed.json
