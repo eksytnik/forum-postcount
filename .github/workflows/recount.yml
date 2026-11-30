@@ -1,0 +1,85 @@
+name: Полный пересчёт базы (короткие посты не считаются)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cutoff_date:
+        description: 'Дата базы YYYY-MM-DD (как в GP_START)'
+        required: true
+        default: '2026-11-30'
+      min_text:
+        description: 'Минимум символов текста без разметки'
+        default: '300'
+      max_minutes:
+        description: 'Сколько минут работать за запуск (до 330)'
+        default: '170'
+      max_requests:
+        description: 'Лимит запросов за запуск'
+        default: '6000'
+      restart:
+        description: 'Начать заново (забыть прогресс)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: postcount
+  cancel-in-progress: false
+
+jobs:
+  recount:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Взять темы базы и прогресс пересчёта
+        run: |
+          mkdir -p data
+          git fetch -q origin baseline-data
+          git show FETCH_HEAD:baseline-progress.json > data/baseline-progress.json
+          if [ "${{ inputs.restart }}" != "true" ] && git fetch -q origin recount-data 2>/dev/null; then
+            git show FETCH_HEAD:recount-progress.json > data/recount-progress.json || rm -f data/recount-progress.json
+          fi
+
+      - name: Пересчёт
+        env:
+          FORUM_URL: ${{ vars.FORUM_URL }}
+          FORUM_LOGIN: ${{ secrets.FORUM_LOGIN }}
+          FORUM_PASSWORD: ${{ secrets.FORUM_PASSWORD }}
+          CUTOFF_DATE: ${{ inputs.cutoff_date }}
+          MIN_TEXT: ${{ inputs.min_text }}
+          MAX_MINUTES: ${{ inputs.max_minutes }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+          NOTE_RE: ${{ vars.NOTE_RE }}
+          DATA_DIR: data
+        run: node updater/recount.mjs
+
+      # Прогресс сохраняется и при ошибке, чтобы следующий запуск продолжил с места остановки.
+      - name: Сохранить прогресс (ветка recount-data)
+        if: always() && hashFiles('data/recount-progress.json') != ''
+        run: |
+          mkdir -p /tmp/recount-publish
+          cp data/recount-progress.json /tmp/recount-publish/
+          cd /tmp/recount-publish
+          git init -q -b recount-data
+          git config user.name postcount-bot
+          git config user.email postcount-bot@users.noreply.github.com
+          git add recount-progress.json
+          git commit -qm "recount progress"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" recount-data
+
+      - uses: actions/upload-artifact@v4
+        if: success() && hashFiles('data/baseline-recount.json') != ''
+        with:
+          name: recount
+          path: |
+            data/baseline-recount.json
+            data/recount-diff.csv
+            data/recount-excluded.csv
